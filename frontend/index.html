@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Remote Control — CARLA Teleop (Demo)</title>
+  <style>
+    body{font-family:system-ui,Segoe UI,Roboto,Arial,sans-serif;max-width:1080px;margin:24px auto;padding:0 16px;background:#fafbff}
+    .row{display:flex;gap:12px;flex-wrap:wrap}
+    input{padding:10px;font-size:14px;min-width:260px}
+    button{padding:10px 14px;font-size:14px;cursor:pointer}
+    #log{white-space:pre-wrap;background:#0b1020;color:#d7e1ff;padding:12px;border-radius:8px;min-height:160px}
+    .kbd{display:inline-block;border:1px solid #ccc;border-bottom-width:3px;padding:2px 6px;border-radius:6px;background:#fff}
+    .panel{border:1px solid #e5e7f0;border-radius:10px;padding:12px;background:#fff}
+    img{max-width:100%;border-radius:8px;border:1px solid #dfe3f0}
+    label{font-size:12px;color:#334}
+  </style>
+</head>
+<body>
+  <h1>Remote Control — CARLA (Lab Test)</h1>
+
+  <div class="panel">
+    <div class="row">
+      <div style="display:flex;flex-direction:column">
+        <label>WebSocket URL</label>
+        <input id="wsUrl" value="ws://localhost:8080/control" />
+      </div>
+      <div style="display:flex;flex-direction:column">
+        <label>Session ID</label>
+        <input id="sessionId" value="demo-session" />
+      </div>
+      <div style="display:flex;flex-direction:column">
+        <label>Token (query)</label>
+        <input id="token" value="demo-token" />
+      </div>
+      <div style="display:flex;align-items:flex-end;gap:8px">
+        <button id="btnConnect">Connect</button>
+        <button id="btnDisconnect" disabled>Disconnect</button>
+      </div>
+    </div>
+    <p>
+      Controls: <span class="kbd">W</span> accelerate, <span class="kbd">S</span> brake, <span class="kbd">←/→</span> steering, <span class="kbd">Space</span> (hold) dead‑man (ENGAGED).
+    </p>
+  </div>
+
+  <div class="row" style="margin-top:12px">
+    <div class="panel" style="flex:1;min-width:280px">
+      <h3>Status</h3>
+      <div>Link: <b id="status">OFF</b></div>
+      <div>ENGAGED: <b id="engaged">false</b></div>
+      <div>steer: <b id="steer">0</b>% | accel: <b id="accel">0</b>% | brake: <b id="brake">0</b>%</div>
+    </div>
+    <div class="panel" style="flex:2;min-width:420px">
+      <h3>Video</h3>
+      <div class="row">
+        <div style="display:flex;flex-direction:column">
+          <label>Video URL</label>
+          <input id="videoUrl" value="http://localhost:8080/video" />
+        </div>
+        <div style="display:flex;align-items:flex-end"><button id="btnLoadVideo">Load</button></div>
+      </div>
+      <div style="margin-top:8px">
+        <img id="video" alt="video feed" />
+      </div>
+    </div>
+    <div class="panel" style="flex:2;min-width:360px">
+      <h3>Logs</h3>
+      <div id="log"></div>
+    </div>
+  </div>
+
+<script>
+let ws = null;
+let seq = 0;
+let engaged = false;
+
+const state = { left:false, right:false, accel:false, brake:false };
+
+const el = (id) => document.getElementById(id);
+const els = {
+  wsUrl: el('wsUrl'),
+  sessionId: el('sessionId'),
+  token: el('token'),
+  btnConnect: el('btnConnect'),
+  btnDisconnect: el('btnDisconnect'),
+  status: el('status'),
+  engaged: el('engaged'),
+  steer: el('steer'),
+  accel: el('accel'),
+  brake: el('brake'),
+  log: el('log'),
+  video: el('video'),
+  videoUrl: el('videoUrl'),
+  btnLoadVideo: el('btnLoadVideo'),
+};
+
+function log(line){
+  const ts = new Date().toISOString();
+  els.log.textContent = `[${ts}] ${line}
+` + els.log.textContent;
+}
+
+function send(obj){
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(JSON.stringify(obj));
+}
+
+function computeControl(){
+  let steer = 0;
+  if (state.left) steer -= 60;
+  if (state.right) steer += 60;
+  let accel = state.accel ? 20 : 0;
+  let brake = state.brake ? 60 : 0;
+
+  els.steer.textContent = steer;
+  els.accel.textContent = accel;
+  els.brake.textContent = brake;
+
+  return { steeringPercent: steer, accelerationPercent: accel, brakePercent: brake };
+}
+
+setInterval(() => {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  const inputs = computeControl();
+  send({ type:'CONTROL_INPUT', sessionId: els.sessionId.value, seq: ++seq, timestamp: new Date().toISOString(), inputs });
+}, 33);
+
+function setEngaged(v){
+  engaged = v; els.engaged.textContent = String(engaged);
+  send({ type:'SET_OPERATOR_STATE', sessionId: els.sessionId.value, state: engaged ? 'ENGAGED' : 'DISENGAGED', timestamp: new Date().toISOString() });
+}
+
+els.btnConnect.onclick = () => {
+  if (ws && ws.readyState === WebSocket.OPEN) return;
+  let url = els.wsUrl.value;
+  const token = encodeURIComponent(els.token.value || '');
+  if (token) url += (url.includes('?') ? '&' : '?') + 'token=' + token;
+  ws = new WebSocket(url);
+  ws.onopen = () => { els.status.textContent = 'ON'; els.btnDisconnect.disabled = false; log('WebSocket connected'); };
+  ws.onmessage = (ev) => log('RX ' + ev.data);
+  ws.onclose = (ev) => { els.status.textContent = 'OFF'; els.btnDisconnect.disabled = true; log('WebSocket closed code=' + ev.code); };
+  ws.onerror = () => log('WebSocket error');
+};
+
+els.btnDisconnect.onclick = () => { if (ws) ws.close(); };
+
+els.btnLoadVideo.onclick = () => { els.video.src = els.videoUrl.value; };
+window.addEventListener('load', () => { els.video.src = els.videoUrl.value; });
+
+window.addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  if (e.code === 'ArrowLeft') state.left = true;
+  if (e.code === 'ArrowRight') state.right = true;
+  if (e.code === 'KeyW') state.accel = true;
+  if (e.code === 'KeyS') state.brake = true;
+  if (e.code === 'Space') setEngaged(true);
+});
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'ArrowLeft') state.left = false;
+  if (e.code === 'ArrowRight') state.right = false;
+  if (e.code === 'KeyW') state.accel = false;
+  if (e.code === 'KeyS') state.brake = false;
+  if (e.code === 'Space') setEngaged(false);
+});
+</script>
+</body>
+</html>
